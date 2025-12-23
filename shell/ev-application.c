@@ -774,6 +774,7 @@ ev_application_startup (GApplication *gapplication)
           "win.toggle-menu",            "F10", NULL,
           "win.caret-navigation",       "F7", NULL,
           "win.show-side-pane",         "F9", NULL,
+          "win.sidebar-on-right",       "<Ctrl><Shift>F9", NULL,
           "win.fullscreen",             "F11", NULL,
           "win.presentation",           "F5", "<Shift>F5", NULL,
           "win.rotate-left",            "<Ctrl>Left", NULL,

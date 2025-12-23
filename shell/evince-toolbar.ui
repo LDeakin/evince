@@ -135,6 +135,10 @@
         <attribute name="label" translatable="yes">Right to Left Document</attribute>
         <attribute name="action">win.rtl</attribute>
       </item>
+      <item>
+        <attribute name="label" translatable="yes">Sidebar on _Right</attribute>
+        <attribute name="action">win.sidebar-on-right</attribute>
+      </item>
     </section>
     <section>
       <item>

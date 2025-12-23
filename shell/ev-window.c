@@ -493,6 +493,7 @@ ev_window_update_actions_sensitivity (EvWindow *ev_window)
 				      !recent_view_mode);
 	ev_window_set_action_enabled (ev_window, "rtl", has_pages &&
 				      !recent_view_mode);
+	ev_window_set_action_enabled (ev_window, "sidebar-on-right", !recent_view_mode);
 	ev_window_set_action_enabled (ev_window, "reload", has_pages &&
 				      !recent_view_mode);
 	ev_window_set_action_enabled (ev_window, "auto-scroll", has_pages &&
@@ -1123,6 +1124,10 @@ ev_window_init_metadata_with_default_values (EvWindow *window)
 		ev_metadata_set_string (metadata, "sidebar_page", sidebar_page_id);
 		g_free (sidebar_page_id);
 	}
+	if (!ev_metadata_has_key (metadata, "sidebar_on_right")) {
+		ev_metadata_set_boolean (metadata, "sidebar_on_right",
+					 g_settings_get_boolean (settings, "sidebar-on-right"));
+	}
 
 	/* Document model */
 	if (!ev_metadata_has_key (metadata, "continuous")) {
@@ -1177,11 +1182,20 @@ setup_sidebar_from_metadata (EvWindow *window)
 	if (ev_metadata_get_boolean (priv->metadata, "sidebar_visibility", &show_sidebar))
 		gtk_widget_set_visible (priv->sidebar, show_sidebar);
 
-	if (ev_metadata_get_int (priv->metadata, "sidebar_size", &sidebar_size))
-		gtk_paned_set_position (GTK_PANED (priv->hpaned), sidebar_size);
-
 	if (ev_metadata_get_string (priv->metadata, "sidebar_page", &page_id))
 		ev_window_sidebar_set_current_page (window, page_id);
+
+	/* Load sidebar position first, before setting the size */
+	gboolean sidebar_on_right;
+	if (ev_metadata_get_boolean (priv->metadata, "sidebar_on_right", &sidebar_on_right)) {
+		GAction *action;
+		action = g_action_map_lookup_action (G_ACTION_MAP (window), "sidebar-on-right");
+		g_action_change_state (action, g_variant_new_boolean (sidebar_on_right));
+	}
+
+	/* Load sidebar size after position is set, so position value is interpreted correctly */
+	if (ev_metadata_get_int (priv->metadata, "sidebar_size", &sidebar_size))
+		gtk_paned_set_position (GTK_PANED (priv->hpaned), sidebar_size);
 }
 
 static void
@@ -3973,6 +3987,9 @@ ev_window_save_settings (EvWindow *ev_window)
 			    gtk_paned_get_position (GTK_PANED (priv->hpaned)));
 	g_settings_set_string (settings, "sidebar-page",
 			       ev_window_sidebar_get_current_page_id (ev_window));
+	GAction *action = g_action_map_lookup_action (G_ACTION_MAP (ev_window), "sidebar-on-right");
+	g_settings_set_boolean (settings, "sidebar-on-right",
+				g_variant_get_boolean (g_action_get_state (action)));
 	g_settings_set_boolean (settings, "enable-spellchecking",
 				ev_view_get_enable_spellchecking (ev_view));
 	g_settings_apply (settings);
@@ -4247,6 +4264,61 @@ ev_window_cmd_rtl (GSimpleAction *action,
 	ev_document_model_set_rtl (priv->model,
 	                           g_variant_get_boolean (state));
 	g_simple_action_set_state (action, state);
+}
+
+static void
+ev_window_cmd_sidebar_on_right (GSimpleAction *action,
+                                GVariant      *state,
+                                gpointer       user_data)
+{
+	EvWindow *window = user_data;
+	EvWindowPrivate *priv = GET_PRIVATE (window);
+	gboolean sidebar_on_right;
+	GtkWidget *view_box;
+
+	if (EV_WINDOW_IS_PRESENTATION (priv))
+		return;
+
+	sidebar_on_right = g_variant_get_boolean (state);
+	g_simple_action_set_state (action, state);
+
+	/* Get reference to the view's parent box */
+	view_box = gtk_widget_get_parent (priv->view);
+	while (view_box && !GTK_IS_BOX (view_box))
+		view_box = gtk_widget_get_parent (view_box);
+
+	/* Save current sidebar width (actual widget width) */
+	gint sidebar_width = gtk_widget_get_allocated_width (priv->sidebar);
+	gint total_width = gtk_widget_get_allocated_width (GTK_WIDGET (priv->hpaned));
+
+	/* Ref widgets before reparenting */
+	g_object_ref (priv->sidebar);
+	g_object_ref (view_box);
+
+	/* Remove from paned */
+	gtk_paned_set_start_child (GTK_PANED (priv->hpaned), NULL);
+	gtk_paned_set_end_child (GTK_PANED (priv->hpaned), NULL);
+
+	/* Re-add in new order */
+	if (sidebar_on_right) {
+		gtk_paned_set_start_child (GTK_PANED (priv->hpaned), view_box);
+		gtk_paned_set_end_child (GTK_PANED (priv->hpaned), priv->sidebar);
+		/* Position = document width (total - sidebar width) */
+		gtk_paned_set_position (GTK_PANED (priv->hpaned), total_width - sidebar_width);
+	} else {
+		gtk_paned_set_start_child (GTK_PANED (priv->hpaned), priv->sidebar);
+		gtk_paned_set_end_child (GTK_PANED (priv->hpaned), view_box);
+		/* Position = sidebar width */
+		gtk_paned_set_position (GTK_PANED (priv->hpaned), sidebar_width);
+	}
+
+	/* Unref after reparenting */
+	g_object_unref (priv->sidebar);
+	g_object_unref (view_box);
+
+	/* Save to metadata */
+	if (priv->metadata && !ev_window_is_empty (window))
+		ev_metadata_set_boolean (priv->metadata, "sidebar_on_right", sidebar_on_right);
 }
 
 static void
@@ -5660,8 +5732,16 @@ ev_window_show_find_bar (EvWindow *ev_window,
 
 	ev_history_freeze (priv->history);
 
+	gboolean sidebar_on_right = FALSE;
+	GAction *action = g_action_map_lookup_action (G_ACTION_MAP (ev_window), "sidebar-on-right");
+	if (action)
+		sidebar_on_right = g_variant_get_boolean (g_action_get_state (action));
+
 	g_object_ref (priv->sidebar);
-	gtk_paned_set_start_child (GTK_PANED (priv->hpaned), priv->find_sidebar);
+	if (sidebar_on_right)
+		gtk_paned_set_end_child (GTK_PANED (priv->hpaned), priv->find_sidebar);
+	else
+		gtk_paned_set_start_child (GTK_PANED (priv->hpaned), priv->find_sidebar);
 	gtk_widget_set_visible (priv->find_sidebar, TRUE);
 
 
@@ -5686,8 +5766,16 @@ ev_window_close_find_bar (EvWindow *ev_window)
 	if (!gtk_widget_get_visible (priv->find_sidebar))
 		return;
 
+	gboolean sidebar_on_right = FALSE;
+	GAction *action = g_action_map_lookup_action (G_ACTION_MAP (ev_window), "sidebar-on-right");
+	if (action)
+		sidebar_on_right = g_variant_get_boolean (g_action_get_state (action));
+
 	g_object_ref (priv->find_sidebar);
-	gtk_paned_set_start_child (GTK_PANED (priv->hpaned), priv->sidebar);
+	if (sidebar_on_right)
+		gtk_paned_set_end_child (GTK_PANED (priv->hpaned), priv->sidebar);
+	else
+		gtk_paned_set_start_child (GTK_PANED (priv->hpaned), priv->sidebar);
 	gtk_widget_set_visible (priv->find_sidebar, FALSE);
 
 	gtk_search_bar_set_search_mode (GTK_SEARCH_BAR (priv->search_bar), FALSE);
@@ -5973,6 +6061,7 @@ static const GActionEntry actions[] = {
 	{ "dual-page", NULL, NULL, "false", ev_window_cmd_dual },
 	{ "dual-odd-left", NULL, NULL, "false", ev_window_cmd_dual_odd_pages_left },
 	{ "rtl", NULL, NULL, "false", ev_window_cmd_rtl },
+	{ "sidebar-on-right", NULL, NULL, "false", ev_window_cmd_sidebar_on_right },
 	{ "show-side-pane", NULL, NULL, "false", ev_window_view_cmd_toggle_sidebar },
 	{ "inverted-colors", NULL, NULL, "false", ev_window_cmd_view_inverted_colors },
 	{ "enable-spellchecking", NULL, NULL, "false", ev_window_cmd_view_enable_spellchecking },

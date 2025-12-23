@@ -86,6 +86,10 @@
     <key name="sidebar-size" type="i">
       <default>132</default>
     </key>
+    <key name="sidebar-on-right" type="b">
+      <default>false</default>
+      <summary>Show sidebar on the right side of the window</summary>
+    </key>
   </schema>
 
 </schemalist>
